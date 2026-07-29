@@ -22,7 +22,7 @@
     --amber:#e6a92e;
     --amber-dim:#7a5f22;
     --good:#33c98f;
-    --warn:#e6a92e;
+    --warn:#ff9142;
     --bad:#ff5f5f;
     --mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
     --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Hiragino Kaku Gothic ProN, 'Hiragino Sans', sans-serif;
@@ -93,7 +93,7 @@
   th{color:var(--muted);font-weight:600;font-size:10px;}
   .hl{background:rgba(230,169,46,.10);}
   .section-note{font-size:11px;color:var(--muted);margin-top:8px;line-height:1.5;}
-  .close-x{background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer;}
+  .close-x{background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer;padding:10px 8px;margin:-10px 0;}
   .toast{position:fixed;bottom:74px;left:50%;transform:translateX(-50%);background:var(--surface2);
     border:1px solid var(--line);padding:9px 16px;border-radius:10px;font-size:12px;z-index:20;opacity:0;
     transition:opacity .2s;pointer-events:none;}
@@ -273,7 +273,7 @@ let pendingEffectId = null;
 function uid(p){ return p+'_'+Math.random().toString(36).slice(2,9); }
 
 // ---------- judgment core ----------
-const BALLS_PRIOR_HITS = 5; // 公表値をこの回数分のサンプルとして扱う重み（実測が増えるほど実測寄りになる）
+const BALLS_PRIOR_HITS = 20; // 公表値をこの回数分のサンプルとして扱う重み（出玉は分散が大きいため、実測寄りに振れすぎないよう大きめに設定）
 
 function judge(machine, rate, entry, prevEntry){
   const inv = entry.investment, spins = entry.spins;
@@ -284,7 +284,7 @@ function judge(machine, rate, entry, prevEntry){
   if(prevEntry){
     const dInv = inv - prevEntry.investment;
     const dSpins = spins - prevEntry.spins;
-    if(dInv > 0){
+    if(dInv > 0 && dSpins >= 0){
       const ie = dSpins/(dInv/1000);
       interval = { efficiency: ie, diff: ie - rate.border, dInv, dSpins };
     }
@@ -378,10 +378,24 @@ function judge(machine, rate, entry, prevEntry){
     if(constraint === 'time'){
       reasons.push('残り時間の方が資金より先に効いてくる見込み（回せる回転数の上限は時間側）');
     }
+  }else if(forwardEV != null){
+    // 残り時間のみ入力等で資金バッファ（安全マージン）が出せない場合は、期待値の符号だけで判定
+    if(forwardEV <= 0){
+      verdict = '要注意'; tone='warn';
+      reasons.push('現ペースでの期待収支はマイナス圏');
+    }else{
+      verdict = '続行'; tone='good';
+      reasons.push('この先の期待値はプラス見込み');
+    }
+    reasons.push('残り予算も入力すると、資金面の安全マージン（資金バッファ）も加味した判定になります');
+    if(constraint === 'time'){
+      reasons.push('残り時間の方が資金より先に効いてくる見込み（回せる回転数の上限は時間側）');
+    }
   }else{
-    // 残り予算・時間が未入力の場合はボーダー差だけで簡易判定
+    // 残り予算・時間が未入力の場合はボーダー差だけで簡易判定（ボーダーが高いレートほど許容誤差も相対的に広げる）
+    const tolerance = rate.border * 0.15;
     if(borderDiff >= 0){ verdict='続行圏内'; tone='good'; reasons.push('回転効率がボーダー以上'); }
-    else if(borderDiff > -3){ verdict='様子見'; tone='warn'; reasons.push('ボーダーよりやや低いが誤差範囲'); }
+    else if(borderDiff > -tolerance){ verdict='様子見'; tone='warn'; reasons.push('ボーダーよりやや低いが誤差範囲'); }
     else { verdict='要注意'; tone='bad'; reasons.push('ボーダーからの乖離が大きい'); }
     reasons.push('残り予算・残り時間を入力すると、期待値ベースのより精緻な判断になります');
   }
@@ -407,6 +421,11 @@ function judge(machine, rate, entry, prevEntry){
 function yen(n){ return Math.round(n).toLocaleString('ja-JP')+'円'; }
 function num1(n){ return (Math.round(n*10)/10).toLocaleString('ja-JP'); }
 function pct(n){ return (Math.round(n*1000)/10)+'%'; }
+// ユーザー入力（機種名・メモ・ラベル等）をinnerHTMLへ埋め込む前にエスケープする
+// （バックアップのインポート機能経由で細工されたテキストが読み込まれてもスクリプト実行やHTML崩壊を防ぐ）
+function esc(s){
+  return String(s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
 
 // ---------- render root ----------
 function render(){
@@ -428,9 +447,9 @@ function renderJudge(){
     if(state.machines.length===0){
       return `<div class="card"><div class="empty">先に「機種」タブで機種を登録してください。</div></div>`;
     }
-    const machineOpts = state.machines.map(m=>`<option value="${m.id}">${m.name}</option>`).join('');
+    const machineOpts = state.machines.map(m=>`<option value="${m.id}">${esc(m.name)}</option>`).join('');
     const firstMachine = state.machines[0];
-    const rateOpts = firstMachine.rates.map(r=>`<option value="${r.id}">${r.label}（ボーダー${r.border}）</option>`).join('');
+    const rateOpts = firstMachine.rates.map(r=>`<option value="${r.id}">${esc(r.label)}（ボーダー${r.border}）</option>`).join('');
     return `
       <div class="card">
         <h2>セッション開始</h2>
@@ -486,7 +505,7 @@ function renderJudge(){
   }
 
   const logRows = logs.slice().reverse().map((l,i)=>{
-    return `<div class="logrow"><span class="l1">${l.label}</span><span class="l2">${yen(l.investment)} / ${l.spins}回転 / 初当${l.hits}${l.balls!=null?' / 出玉'+l.balls+'個':''}</span></div>`;
+    return `<div class="logrow"><span class="l1">${esc(l.label)}</span><span class="l2">${yen(l.investment)} / ${l.spins}回転 / 初当${l.hits}${l.balls!=null?' / 出玉'+l.balls+'個':''}</span></div>`;
   }).join('');
 
   return `
@@ -503,12 +522,12 @@ function renderJudge(){
     <div class="card">
       <h2>状況を報告</h2>
       <div class="row">
-        <div><label>累計投資額(円)</label><input type="number" id="inInv" placeholder="${last?last.investment:''}"></div>
-        <div><label>累計回転数</label><input type="number" id="inSpins" placeholder="${last?last.spins:''}"></div>
+        <div><label>累計投資額(円)</label><input type="number" id="inInv" value="${last?last.investment:''}"></div>
+        <div><label>累計回転数</label><input type="number" id="inSpins" value="${last?last.spins:''}"></div>
       </div>
       <div class="row">
-        <div><label>初当たり累計</label><input type="number" id="inHits" placeholder="${last?last.hits:0}"></div>
-        <div><label>獲得出玉累計（任意・個）</label><input type="number" id="inBalls" placeholder="${last&&last.balls!=null?last.balls:''}"></div>
+        <div><label>初当たり累計</label><input type="number" id="inHits" value="${last?last.hits:0}"></div>
+        <div><label>獲得出玉累計（任意・個）</label><input type="number" id="inBalls" value="${last&&last.balls!=null?last.balls:''}"></div>
       </div>
       <label>ラベル（任意）</label>
       <input type="text" id="inLabel" placeholder="例: 21:00">
@@ -554,11 +573,11 @@ function renderEffectSection(machine, s){
   const buttons = EFFECT_CATEGORIES.map(cat=>{
     const inCat = effects.filter(e=>(e.category||'その他')===cat);
     if(inCat.length===0) return '';
-    const btns = inCat.map(e=>`<button class="btn btn-ghost btn-sm" style="margin-right:6px;margin-bottom:6px;" onclick="selectEffect('${e.id}')">${e.name}</button>`).join('');
+    const btns = inCat.map(e=>`<button class="btn btn-ghost btn-sm" style="margin-right:6px;margin-bottom:6px;" onclick="selectEffect('${e.id}')">${esc(e.name)}</button>`).join('');
     return `<div class="section-note" style="margin-top:8px;">${cat}</div><div>${btns}</div>`;
   }).join('');
   const recent = s.effectLogs.slice().reverse().slice(0,6).map(l=>
-    `<div class="logrow"><span class="l1">${l.effectName}</span><span class="l2">${l.result==='hit'?'当り':'外れ'}</span></div>`
+    `<div class="logrow"><span class="l1">${esc(l.effectName)}</span><span class="l2">${l.result==='hit'?'当り':'外れ'}</span></div>`
   ).join('');
   return `
     <div class="card">
@@ -587,7 +606,7 @@ function onStartMachineChange(){
   const mid = document.getElementById('startMachine').value;
   const m = findMachine(mid);
   const sel = document.getElementById('startRate');
-  sel.innerHTML = m.rates.map(r=>`<option value="${r.id}">${r.label}（ボーダー${r.border}）</option>`).join('');
+  sel.innerHTML = m.rates.map(r=>`<option value="${r.id}">${esc(r.label)}（ボーダー${r.border}）</option>`).join('');
 }
 
 function startSession(){
@@ -689,11 +708,11 @@ function renderHistory(){
           const btns = EFFECT_CATEGORIES.map(cat=>{
             const inCat = m.effects.filter(e=>(e.category||'その他')===cat);
             if(inCat.length===0) return '';
-            const b = inCat.map(e=>`<button class="btn btn-ghost btn-sm" style="margin-right:6px;margin-bottom:6px;" onclick="selectHistoryEffect('${s.id}','${e.id}')">${e.name}</button>`).join('');
+            const b = inCat.map(e=>`<button class="btn btn-ghost btn-sm" style="margin-right:6px;margin-bottom:6px;" onclick="selectHistoryEffect('${s.id}','${e.id}')">${esc(e.name)}</button>`).join('');
             return `<div class="section-note" style="margin-top:6px;">${cat}</div><div>${b}</div>`;
           }).join('');
           const recent = s.effectLogs.slice().reverse().slice(0,4).map(l=>
-            `<div class="logrow"><span class="l1">${l.effectName}</span><span class="l2">${l.result==='hit'?'当り':'外れ'}</span></div>`
+            `<div class="logrow"><span class="l1">${esc(l.effectName)}</span><span class="l2">${l.result==='hit'?'当り':'外れ'}</span></div>`
           ).join('');
           effectBlock = `
             <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line);">
@@ -709,9 +728,9 @@ function renderHistory(){
     }
     return `
       <div class="sess-item">
-        <div class="top"><span>${s.date} ${m?m.name:'(削除済み機種)'}</span><span>${s.hits>0?'当 x'+s.hits:'初当なし'}</span></div>
-        <div class="meta">${r?r.label:''} ・ 投資${yen(s.finalInvestment)} ・ ${s.finalSpins}回転${s.finalBalls!=null?' ・ 出玉'+s.finalBalls+'個':''}</div>
-        ${s.memo?`<div class="memo">${s.memo}</div>`:''}
+        <div class="top"><span>${s.date} ${m?esc(m.name):'(削除済み機種)'}</span><span>${s.hits>0?'当 x'+s.hits:'初当なし'}</span></div>
+        <div class="meta">${r?esc(r.label):''} ・ 投資${yen(s.finalInvestment)} ・ ${s.finalSpins}回転${s.finalBalls!=null?' ・ 出玉'+s.finalBalls+'個':''}</div>
+        ${s.memo?`<div class="memo">${esc(s.memo)}</div>`:''}
         ${effectBlock}
         <button class="btn btn-danger btn-sm" onclick="deleteSession('${s.id}')">削除</button>
       </div>
@@ -752,7 +771,7 @@ function renderMachines(){
   const items = state.machines.map(m=>{
     const rateRows = m.rates.map(r=>`
       <div class="logrow" id="rateRow_${r.id}">
-        <span class="l1">${r.label}（${r.category}）</span>
+        <span class="l1">${esc(r.label)}（${r.category}）</span>
         <span class="l2">
           B${r.border} / ${r.yenPerBall}円/個
           <button class="close-x" style="font-size:12px;" onclick="showEditRate('${m.id}','${r.id}')">編集</button>
@@ -767,7 +786,7 @@ function renderMachines(){
       if(inCat.length===0) return '';
       const rows = inCat.map(e=>`
         <div class="logrow" id="effRow_${e.id}">
-          <span class="l1">${e.name}</span>
+          <span class="l1">${esc(e.name)}</span>
           <span class="l2">
             ${e.publishedRate!=null?('公表'+e.publishedRate+'%'):'公表値なし'}
             <button class="close-x" style="font-size:12px;" onclick="showEditEffect('${m.id}','${e.id}')">編集</button>
@@ -781,13 +800,13 @@ function renderMachines(){
     return `
       <div class="card" id="machineCard_${m.id}">
         <div style="display:flex;justify-content:space-between;">
-          <h2 style="margin:0;">${m.name}</h2>
+          <h2 style="margin:0;">${esc(m.name)}</h2>
           <span>
             <button class="close-x" onclick="showEditMachine('${m.id}')">編集</button>
             <button class="close-x" onclick="deleteMachine('${m.id}')">✕</button>
           </span>
         </div>
-        <div class="section-note">大当り確率 1/${m.prob} ・ 平均獲得出玉 ${m.avgBalls}個/回${m.note?' ・ '+m.note:''}</div>
+        <div class="section-note">大当り確率 1/${m.prob} ・ 平均獲得出玉 ${m.avgBalls}個/回${m.note?' ・ '+esc(m.note):''}</div>
         <div id="editMachineForm_${m.id}"></div>
         <div style="margin-top:8px;">${rateRows}</div>
         <button class="btn btn-ghost btn-sm" onclick="showAddRate('${m.id}')">レートを追加</button>
@@ -924,13 +943,13 @@ function showEditMachine(machineId){
   if(el.innerHTML){ el.innerHTML=''; return; } // toggle off
   el.innerHTML = `
     <label>機種名</label>
-    <input type="text" id="editName_${machineId}" value="${m.name}">
+    <input type="text" id="editName_${machineId}" value="${esc(m.name)}">
     <div class="row">
       <div><label>大当り確率（分母）</label><input type="number" id="editProb_${machineId}" value="${m.prob}"></div>
       <div><label>平均獲得出玉(個/回)</label><input type="number" id="editBalls_${machineId}" value="${m.avgBalls}"></div>
     </div>
     <label>備考</label>
-    <input type="text" id="editNote_${machineId}" value="${m.note||''}">
+    <input type="text" id="editNote_${machineId}" value="${esc(m.note||'')}">
     <button class="btn btn-primary btn-sm" onclick="saveMachineEdit('${machineId}')">保存</button>
   `;
 }
@@ -955,7 +974,7 @@ function showEditRate(machineId, rateId){
   if(el.innerHTML){ el.innerHTML=''; return; } // toggle off
   el.innerHTML = `
     <label>レート表示名</label>
-    <input type="text" id="erLabel_${rateId}" value="${r.label}">
+    <input type="text" id="erLabel_${rateId}" value="${esc(r.label)}">
     <div class="row">
       <div><label>区分</label>
         <select id="erCat_${rateId}">
@@ -1030,7 +1049,7 @@ function showEditEffect(machineId, effectId){
     <label>種別</label>
     <select id="eeCat_${effectId}">${catOpts}</select>
     <label>演出名</label>
-    <input type="text" id="eeName_${effectId}" value="${e.name}">
+    <input type="text" id="eeName_${effectId}" value="${esc(e.name)}">
     <label>公表信頼度(任意・当たる%)</label>
     <input type="number" id="eeOdds_${effectId}" value="${e.publishedRate!=null?e.publishedRate:''}">
     <button class="btn btn-primary btn-sm" onclick="saveEditEffect('${machineId}','${effectId}')">保存</button>
@@ -1071,7 +1090,7 @@ function renderAnalysis(){
     const hits = sess.reduce((a,s)=>a+s.hits,0);
     const measured = hits>0 ? spins/hits : null;
     const weight = measured!=null ? measured/m.prob : null;
-    return `<tr><td>${m.name}</td><td>1/${m.prob}</td><td>${spins}</td><td>${hits}</td>
+    return `<tr><td>${esc(m.name)}</td><td>1/${m.prob}</td><td>${spins}</td><td>${hits}</td>
       <td>${measured!=null?'1/'+num1(measured):'―'}</td><td>${weight!=null?num1(weight)+'倍':'―'}</td></tr>`;
   }).join('');
 
@@ -1086,7 +1105,7 @@ function renderAnalysis(){
       const inv = sess.reduce((a,s)=>a+s.finalInvestment,0);
       const spins = sess.reduce((a,s)=>a+s.finalSpins,0);
       const eff = inv>0 ? spins/(inv/1000) : 0;
-      rateRows += `<tr><td>${m.name}</td><td>${cat}</td><td>${yen(inv)}</td><td>${spins}</td><td>${num1(eff)}</td></tr>`;
+      rateRows += `<tr><td>${esc(m.name)}</td><td>${cat}</td><td>${yen(inv)}</td><td>${spins}</td><td>${num1(eff)}</td></tr>`;
     });
   });
 
@@ -1107,7 +1126,7 @@ function renderAnalysis(){
     const balls = sess.reduce((a,s)=>a+s.finalBalls,0);
     const measured = hits>0 ? balls/hits : null;
     const mult = measured!=null ? measured/m.avgBalls : null;
-    return `<tr><td>${m.name}</td><td>${m.avgBalls}個</td><td>${hits}</td><td>${measured!=null?num1(measured)+'個':'―'}</td><td>${mult!=null?num1(mult)+'倍':'―'}</td></tr>`;
+    return `<tr><td>${esc(m.name)}</td><td>${m.avgBalls}個</td><td>${hits}</td><td>${measured!=null?num1(measured)+'個':'―'}</td><td>${mult!=null?num1(mult)+'倍':'―'}</td></tr>`;
   }).join('');
 
   // ⑤演出別的中率
@@ -1125,7 +1144,7 @@ function renderAnalysis(){
         const hits = logs.filter(l=>l.result==='hit').length;
         const rate = hits/logs.length;
         const lowSample = logs.length < 20;
-        effectRows += `<tr><td>${m.name} / ${cat} / ${e.name}${lowSample?' <span class="pill pill-warn">サンプル少</span>':''}</td><td>${logs.length}</td><td>${hits}</td><td>${pct(rate)}</td><td>${e.publishedRate!=null?(e.publishedRate+'%'):'―'}</td></tr>`;
+        effectRows += `<tr><td>${esc(m.name)} / ${cat} / ${esc(e.name)}${lowSample?' <span class="pill pill-warn">サンプル少</span>':''}</td><td>${logs.length}</td><td>${hits}</td><td>${pct(rate)}</td><td>${e.publishedRate!=null?(e.publishedRate+'%'):'―'}</td></tr>`;
       });
     });
   });
