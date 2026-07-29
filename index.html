@@ -187,7 +187,20 @@ let state = { machines:[], sessions:[], activeSession:null };
 let tab = 'judge';
 
 async function init(){
-  let combined = await storeGet('appState', null);
+  const rawAppState = localStorage.getItem(LS_PREFIX+'appState');
+  let combined = null, corrupted = false;
+  if(rawAppState != null){
+    try{ combined = JSON.parse(rawAppState); }
+    catch(e){ corrupted = true; }
+  }
+  let corruptedBackupKey = null;
+  if(corrupted){
+    // 壊れた生データは上書きせず退避してから、通常の初期化(シード/移行)にフォールバックする
+    corruptedBackupKey = LS_PREFIX+'appState_corrupted_backup';
+    if(!localStorage.getItem(corruptedBackupKey)){
+      try{ localStorage.setItem(corruptedBackupKey, rawAppState); }catch(e){}
+    }
+  }
   if(!combined){
     const seeded = await storeGet('seeded_v1', false);
     if(seeded){
@@ -207,6 +220,13 @@ async function init(){
   state.sessions = combined.sessions;
   state.activeSession = combined.activeSession;
   render();
+  if(corrupted){
+    document.getElementById('modalCard').innerHTML = `
+      <div style="margin-bottom:14px;font-size:14px;">⚠️ 保存データの読み込みに失敗しました（壊れていた可能性があります）。<br>元のデータはブラウザ内のキー <code>${corruptedBackupKey}</code> に退避してあります。復旧が必要な場合は開発者にご相談ください。<br>今回は新しいデータで開始します。</div>
+      <button class="btn btn-primary" onclick="resolveModal(true)">OK</button>
+    `;
+    document.getElementById('modalOverlay').style.display='flex';
+  }
 }
 
 async function persist(){
@@ -322,7 +342,9 @@ function judge(machine, rate, entry, prevEntry){
     }
     const expectedAddHits = expectedAddSpins / machine.prob;
     const expectedReturn = expectedAddHits * effectiveAvgBalls * rate.yenPerBall;
-    const budgetSpent = remBudget != null ? remBudget : (expectedAddSpins/useEff)*1000;
+    // 制約が「時間」の場合は残り予算全額ではなく、実際に見込める追加回転数分の投資額のみをコストにする
+    // （制約が「予算」の場合は元々この式で remBudget と一致するため、常にこの式で統一できる）
+    const budgetSpent = (expectedAddSpins/useEff)*1000;
     forwardEV = expectedReturn - budgetSpent;
 
     const investmentPerHit = (machine.prob/useEff) * 1000; // 現ペースで大当り1回に必要な投資目安(円)
