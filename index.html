@@ -292,28 +292,31 @@ function judge(machine, rate, entry, prevEntry){
 
   const useEff = efficiency > 0 ? efficiency : rate.border;
 
-  // ---- 出玉実績（このセッション＋過去セッション）を公表値とブレンドして期待出玉を推定 ----
+  // ---- 当たり出玉ログ（このセッション＋過去セッション）を公表値とブレンドして期待出玉を推定 ----
+  // 「当たり出玉ログ」は当たり1回ごとの獲得出玉を記録したもの（差玉のような累計値ではない）なので、
+  // そのまま合計/件数で平均獲得出玉の実測値になる。
   let histHits = 0, histBalls = 0;
   state.sessions.forEach(s=>{
-    if(s.machineId===machine.id && s.finalBalls!=null && s.hits>0){
-      histHits += s.hits; histBalls += s.finalBalls;
+    if(s.machineId===machine.id && (s.hitBallLogs||[]).length>0){
+      histHits += s.hitBallLogs.length;
+      histBalls += s.hitBallLogs.reduce((a,l)=>a+l.balls, 0);
     }
   });
-  if(entry.balls!=null && entry.hits>0){
-    histHits += entry.hits; histBalls += entry.balls;
+  const liveHitLogs = (state.activeSession && state.activeSession.hitBallLogs) || [];
+  if(liveHitLogs.length>0){
+    histHits += liveHitLogs.length;
+    histBalls += liveHitLogs.reduce((a,l)=>a+l.balls, 0);
   }
   const ballsSampleHits = histHits;
   const effectiveAvgBalls = (machine.avgBalls*BALLS_PRIOR_HITS + histBalls) / (BALLS_PRIOR_HITS + histHits);
   const ballsMultiplier = effectiveAvgBalls / machine.avgBalls;
+  const sessionAvgBalls = liveHitLogs.length>0 ? liveHitLogs.reduce((a,l)=>a+l.balls,0)/liveHitLogs.length : null;
 
-  // ---- 今セッションの収支（出玉を円換算） ----
-  let payoutYen = null, netResult = null, sessionAvgBalls = null;
-  if(entry.balls!=null){
-    payoutYen = entry.balls * rate.yenPerBall;
-    netResult = payoutYen - inv;
-  }
-  if(entry.balls!=null && entry.hits>0){
-    sessionAvgBalls = entry.balls/entry.hits;
+  // ---- 今セッションの収支（差玉をそのまま円換算。差玉は台のデータランプの純増減をそのまま転記する想定） ----
+  let payoutYen = null, netResult = null;
+  if(entry.netBalls!=null){
+    payoutYen = entry.netBalls * rate.yenPerBall;
+    netResult = payoutYen;
   }
 
   let forwardEV = null, bufferRatio = null, constraint = null, expectedAddSpins = null;
@@ -410,7 +413,7 @@ function judge(machine, rate, entry, prevEntry){
     reasons.push(`実測の平均獲得出玉は公表値(${machine.avgBalls}個)の${num1(ballsMultiplier)}倍（サンプル${ballsSampleHits}回）として期待値に反映しています`);
   }
   if(netResult != null){
-    reasons.push(`現在の収支は${netResult>=0?'+':''}${yen(netResult)}（獲得出玉${entry.balls}個 ≒ ${yen(payoutYen)} − 投資${yen(inv)}）`);
+    reasons.push(`現在の収支は${netResult>=0?'+':''}${yen(netResult)}（差玉${entry.netBalls>=0?'+':''}${entry.netBalls}個換算）`);
   }
 
   return { efficiency, borderDiff, interval, forwardEV, bufferRatio, constraint, noHitProb, verdict, tone, reasons, expectedAddSpins,
@@ -505,7 +508,7 @@ function renderJudge(){
   }
 
   const logRows = logs.slice().reverse().map((l,i)=>{
-    return `<div class="logrow"><span class="l1">${esc(l.label)}</span><span class="l2">${yen(l.investment)} / ${l.spins}回転 / 初当${l.hits}${l.balls!=null?' / 出玉'+l.balls+'個':''}</span></div>`;
+    return `<div class="logrow"><span class="l1">${esc(l.label)}</span><span class="l2">${yen(l.investment)} / ${l.spins}回転 / 初当${l.hits}${l.netBalls!=null?' / 差玉'+(l.netBalls>=0?'+':'')+l.netBalls:''}</span></div>`;
   }).join('');
 
   return `
@@ -527,7 +530,7 @@ function renderJudge(){
       </div>
       <div class="row">
         <div><label>初当たり累計</label><input type="number" id="inHits" value="${last?last.hits:0}"></div>
-        <div><label>獲得出玉累計（任意・個）</label><input type="number" id="inBalls" value="${last&&last.balls!=null?last.balls:''}"></div>
+        <div><label>現在の差玉（任意・個）</label><input type="number" id="inNetBalls" value="${last&&last.netBalls!=null?last.netBalls:''}" placeholder="台のデータ表示のまま"></div>
       </div>
       <label>ラベル（任意）</label>
       <input type="text" id="inLabel" placeholder="例: 21:00">
@@ -538,8 +541,10 @@ function renderJudge(){
       <label>残り時間（任意・分）</label>
       <input type="number" id="inRemMin" placeholder="閉店までの残り分数">
       <button class="btn btn-primary" onclick="addLog()">この内容で判断する</button>
-      <div class="section-note">獲得出玉累計は「初当たり以降に得た出玉の合計個数」（差玉ではなく総獲得数）。入力すると実測平均出玉が公表値とブレンドされ、期待値計算の精度が上がります。</div>
+      <div class="section-note">差玉は台のデータランプに表示されている純増減（貸出/回収の差）をそのまま入力すればOKです。マイナスでも構いません。</div>
     </div>
+
+    ${renderHitBallSection(s)}
 
     ${renderEffectSection(machine, s)}
 
@@ -548,6 +553,40 @@ function renderJudge(){
       ${logRows || '<div class="empty">まだ記録がありません</div>'}
     </div>
   `;
+}
+
+function renderHitBallSection(s){
+  s.hitBallLogs = s.hitBallLogs || [];
+  const recent = s.hitBallLogs.slice().reverse().slice(0,5).map((l,i)=>{
+    const n = s.hitBallLogs.length - i;
+    return `<div class="logrow"><span class="l1">${n}回目の当たり</span><span class="l2">${l.balls}個</span></div>`;
+  }).join('');
+  const avgText = s.hitBallLogs.length>0
+    ? `このセッションの平均 ${num1(s.hitBallLogs.reduce((a,l)=>a+l.balls,0)/s.hitBallLogs.length)}個/回（${s.hitBallLogs.length}回分）`
+    : '';
+  return `
+    <div class="card">
+      <h2>当たり出玉ログ（任意）</h2>
+      <div class="section-note">当たりが終わったタイミングで、そのアタリ単体の獲得出玉を記録すると、実測の平均出玉の精度が上がります（差玉のような累計ではなく、その1回分の獲得数）。</div>
+      <div class="row">
+        <input type="number" id="hitBallInput" placeholder="例: 1500">
+        <button class="btn btn-primary btn-sm" style="margin-top:0;" onclick="recordHitBalls()">この当たりを記録</button>
+      </div>
+      ${avgText?`<div class="section-note" style="margin-top:8px;">${avgText}</div>`:''}
+      ${recent ? `<div style="margin-top:8px;">${recent}</div>` : ''}
+    </div>
+  `;
+}
+
+function recordHitBalls(){
+  const raw = document.getElementById('hitBallInput').value;
+  const balls = parseFloat(raw);
+  if(isNaN(balls) || balls<=0){ toast('獲得出玉(個)を入力してください'); return; }
+  const s = state.activeSession;
+  s.hitBallLogs = s.hitBallLogs || [];
+  s.hitBallLogs.push({ balls });
+  persist(); render();
+  toast(s.hitBallLogs.length+'回目の当たりを記録しました');
 }
 
 function renderEffectSection(machine, s){
@@ -631,13 +670,13 @@ function addLog(){
   const hits = parseFloat(document.getElementById('inHits').value);
   if(isNaN(inv) || isNaN(spins)){ toast('投資額と回転数を入力してください'); return; }
   const label = document.getElementById('inLabel').value || (state.activeSession.logs.length===0 ? '開始' : `報告${state.activeSession.logs.length+1}`);
-  const ballsRaw = document.getElementById('inBalls').value;
+  const netBallsRaw = document.getElementById('inNetBalls').value;
   const remBudgetRaw = document.getElementById('inRemBudget').value;
   const elapsedRaw = document.getElementById('inElapsed').value;
   const remMinRaw = document.getElementById('inRemMin').value;
   const entry = {
     label, investment: inv, spins, hits: isNaN(hits)?0:hits,
-    balls: ballsRaw==='' ? null : parseFloat(ballsRaw),
+    netBalls: netBallsRaw==='' ? null : parseFloat(netBallsRaw),
     remainingBudget: remBudgetRaw==='' ? null : parseFloat(remBudgetRaw),
     elapsedMinutes: elapsedRaw==='' ? null : parseFloat(elapsedRaw),
     remainingMinutes: remMinRaw==='' ? null : parseFloat(remMinRaw)
@@ -668,8 +707,8 @@ function finishEndSession(){
   const finalSession = {
     id: s.id, date: s.date, machineId: s.machineId, rateId: s.rateId,
     finalInvestment: last.investment, finalSpins: last.spins, hits: last.hits,
-    finalBalls: last.balls!=null ? last.balls : null,
-    memo: memo, logs: s.logs, effectLogs: s.effectLogs || []
+    finalNetBalls: last.netBalls!=null ? last.netBalls : null,
+    memo: memo, logs: s.logs, effectLogs: s.effectLogs || [], hitBallLogs: s.hitBallLogs || []
   };
   state.sessions.push(finalSession);
   state.activeSession = null;
@@ -729,7 +768,7 @@ function renderHistory(){
     return `
       <div class="sess-item">
         <div class="top"><span>${s.date} ${m?esc(m.name):'(削除済み機種)'}</span><span>${s.hits>0?'当 x'+s.hits:'初当なし'}</span></div>
-        <div class="meta">${r?esc(r.label):''} ・ 投資${yen(s.finalInvestment)} ・ ${s.finalSpins}回転${s.finalBalls!=null?' ・ 出玉'+s.finalBalls+'個':''}</div>
+        <div class="meta">${r?esc(r.label):''} ・ 投資${yen(s.finalInvestment)} ・ ${s.finalSpins}回転${s.finalNetBalls!=null?' ・ 差玉'+(s.finalNetBalls>=0?'+':'')+s.finalNetBalls:''}${(s.hitBallLogs&&s.hitBallLogs.length)?' ・ 出玉ログ'+s.hitBallLogs.length+'件':''}</div>
         ${s.memo?`<div class="memo">${esc(s.memo)}</div>`:''}
         ${effectBlock}
         <button class="btn btn-danger btn-sm" onclick="deleteSession('${s.id}')">削除</button>
@@ -1119,11 +1158,12 @@ function renderAnalysis(){
     return `<tr class="${isNear?'hl':''}"><td>${n}</td><td>${pct(noHit)}</td><td>${pct(1-noHit)}</td></tr>`;
   }).join('');
 
-  // ④出玉実績（実測平均出玉 vs 公表値）
+  // ④出玉実績（当たり出玉ログの実測平均 vs 公表値）
   const ballsRows = state.machines.map(m=>{
-    const sess = state.sessions.filter(s=>s.machineId===m.id && s.finalBalls!=null && s.hits>0);
-    const hits = sess.reduce((a,s)=>a+s.hits,0);
-    const balls = sess.reduce((a,s)=>a+s.finalBalls,0);
+    let hits = 0, balls = 0;
+    state.sessions.filter(s=>s.machineId===m.id).forEach(s=>{
+      (s.hitBallLogs||[]).forEach(l=>{ hits++; balls += l.balls; });
+    });
     const measured = hits>0 ? balls/hits : null;
     const mult = measured!=null ? measured/m.avgBalls : null;
     return `<tr><td>${esc(m.name)}</td><td>${m.avgBalls}個</td><td>${hits}</td><td>${measured!=null?num1(measured)+'個':'―'}</td><td>${mult!=null?num1(mult)+'倍':'―'}</td></tr>`;
@@ -1167,7 +1207,7 @@ function renderAnalysis(){
     <div class="card">
       <h2>④ 出玉実績（実測平均出玉 vs 公表値）</h2>
       <table><tr><th>機種</th><th>公表</th><th>初当</th><th>実測平均</th><th>倍率</th></tr>${ballsRows}</table>
-      <div class="section-note">出玉データを入力したセッションのみ集計しています。判断タブの期待値計算にも、この実測値を公表値とブレンドして反映しています（サンプルが少ないうちは公表値寄り、増えるほど実測値寄りになります）。</div>
+      <div class="section-note">判断タブの「当たり出玉ログ」に記録したデータのみ集計しています。判断タブの期待値計算にも、この実測値を公表値とブレンドして反映しています（サンプルが少ないうちは公表値寄り、増えるほど実測値寄りになります）。</div>
     </div>
     <div class="card">
       <h2>⑤ 演出別的中率</h2>
@@ -1202,6 +1242,7 @@ window.deleteRate = deleteRate;
 window.selectEffect = selectEffect;
 window.cancelEffectSelect = cancelEffectSelect;
 window.recordEffect = recordEffect;
+window.recordHitBalls = recordHitBalls;
 window.showAddEffect = showAddEffect;
 window.addEffect = addEffect;
 window.showEditEffect = showEditEffect;
