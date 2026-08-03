@@ -149,8 +149,8 @@ const SEED_MACHINES = [
     prob:199.9,
     avgBalls:3041,
     rates:[
-      {id:'r_357', label:'3.57円(等価4円)', category:'4円系', border:17.2, yenPerBall:3.57},
-      {id:'r_089', label:'1円(0.89円)', category:'1円系', border:66, yenPerBall:0.89}
+      {id:'r_357', label:'3.57円(等価4円)', category:'4円系', border:17.2, yenPerBall:3.57, lendYen:4},
+      {id:'r_089', label:'1円(0.89円)', category:'1円系', border:66, yenPerBall:0.89, lendYen:1}
     ]
   }
 ];
@@ -267,6 +267,9 @@ function resolveModal(result){
 
 function findMachine(id){ return state.machines.find(m=>m.id===id); }
 function findRate(machine, rateId){ return machine ? machine.rates.find(r=>r.id===rateId) : null; }
+// 貸出単価が未設定の古いデータ用フォールバック（4円系/1円系の一般的な相場）
+function defaultLendYen(category){ return category==='1円系' ? 1 : 4; }
+function lendYenOf(rate){ return rate.lendYen != null ? rate.lendYen : defaultLendYen(rate.category); }
 function findEffect(machine, effectId){ return machine && machine.effects ? machine.effects.find(e=>e.id===effectId) : null; }
 const EFFECT_CATEGORIES = ['保留','リーチ前予告','リーチ後予告','リーチ','その他'];
 let pendingEffectId = null;
@@ -275,10 +278,11 @@ function uid(p){ return p+'_'+Math.random().toString(36).slice(2,9); }
 // ---------- judgment core ----------
 const BALLS_PRIOR_HITS = 20; // 公表値をこの回数分のサンプルとして扱う重み（出玉は分散が大きいため、実測寄りに振れすぎないよう大きめに設定）
 
-function judge(machine, rate, entry, prevEntry){
+function judge(machine, rate, entry, prevEntry, winTarget){
   const inv = entry.investment, spins = entry.spins;
-  const efficiency = inv>0 ? spins/(inv/1000) : 0;
-  const borderDiff = efficiency - rate.border;
+  // 投資額(現金)ベースの効率。フォワード期待値等、将来予測ロジックはこちらを使い続ける（持ち球はいずれ尽きるため）
+  const investEfficiency = inv>0 ? spins/(inv/1000) : 0;
+  const investBorderDiff = investEfficiency - rate.border;
 
   let interval = null;
   if(prevEntry){
@@ -290,7 +294,7 @@ function judge(machine, rate, entry, prevEntry){
     }
   }
 
-  const useEff = efficiency > 0 ? efficiency : rate.border;
+  const useEff = investEfficiency > 0 ? investEfficiency : rate.border;
 
   // ---- 当たり出玉ログ（このセッション＋過去セッション）を公表値とブレンドして期待出玉を推定 ----
   // 「当たり出玉ログ」は当たり1回ごとの獲得出玉を記録したもの（差玉のような累計値ではない）なので、
@@ -311,6 +315,22 @@ function judge(machine, rate, entry, prevEntry){
   const effectiveAvgBalls = (machine.avgBalls*BALLS_PRIOR_HITS + histBalls) / (BALLS_PRIOR_HITS + histHits);
   const ballsMultiplier = effectiveAvgBalls / machine.avgBalls;
   const sessionAvgBalls = liveHitLogs.length>0 ? liveHitLogs.reduce((a,l)=>a+l.balls,0)/liveHitLogs.length : null;
+
+  // ---- 持ち球を使った分を反映した「真の回転効率」 ----
+  // 総使用玉数 = 当たり出玉ログの合計獲得個数(W) − 現在の差玉(N)。当たり出玉ログの件数と
+  // 報告された初当たり累計(entry.hits)が一致する場合のみ（記録漏れがない場合のみ）有効化する。
+  let measuredEfficiency = null, effSource = 'investment';
+  if(liveHitLogs.length>0 && liveHitLogs.length===entry.hits && entry.netBalls!=null){
+    const lendYen = lendYenOf(rate);
+    const sessionWonBalls = liveHitLogs.reduce((a,l)=>a+l.balls,0);
+    const usedBalls = sessionWonBalls - entry.netBalls;
+    if(lendYen>0 && usedBalls>0){
+      measuredEfficiency = spins/((usedBalls*lendYen)/1000);
+      effSource = 'measured';
+    }
+  }
+  const displayEfficiency = measuredEfficiency!=null ? measuredEfficiency : investEfficiency;
+  const displayBorderDiff = displayEfficiency - rate.border;
 
   // ---- 今セッションの収支（差玉をそのまま円換算。差玉は台のデータランプの純増減をそのまま転記する想定） ----
   let payoutYen = null, netResult = null;
@@ -397,27 +417,62 @@ function judge(machine, rate, entry, prevEntry){
   }else{
     // 残り予算・時間が未入力の場合はボーダー差だけで簡易判定（ボーダーが高いレートほど許容誤差も相対的に広げる）
     const tolerance = rate.border * 0.15;
-    if(borderDiff >= 0){ verdict='続行圏内'; tone='good'; reasons.push('回転効率がボーダー以上'); }
-    else if(borderDiff > -tolerance){ verdict='様子見'; tone='warn'; reasons.push('ボーダーよりやや低いが誤差範囲'); }
+    if(displayBorderDiff >= 0){ verdict='続行圏内'; tone='good'; reasons.push('回転効率がボーダー以上'); }
+    else if(displayBorderDiff > -tolerance){ verdict='様子見'; tone='warn'; reasons.push('ボーダーよりやや低いが誤差範囲'); }
     else { verdict='要注意'; tone='bad'; reasons.push('ボーダーからの乖離が大きい'); }
     reasons.push('残り予算・残り時間を入力すると、期待値ベースのより精緻な判断になります');
   }
 
-  if(interval && interval.diff < borderDiff - 2){
+  if(interval && interval.diff < investBorderDiff - 2){
     reasons.push('直近区間の効率が累計よりさらに悪化している点に注意');
-  }else if(interval && interval.diff > borderDiff + 2){
+  }else if(interval && interval.diff > investBorderDiff + 2){
     reasons.push('直近区間は累計より効率が持ち直している');
   }
 
   if(ballsSampleHits > 0 && Math.abs(ballsMultiplier-1) >= 0.05){
     reasons.push(`実測の平均獲得出玉は公表値(${machine.avgBalls}個)の${num1(ballsMultiplier)}倍（サンプル${ballsSampleHits}回）として期待値に反映しています`);
   }
+  if(effSource==='measured'){
+    reasons.push('持ち球で回した分も反映した実測ベースの回転効率で判定しています');
+  }
   if(netResult != null){
     reasons.push(`現在の収支は${netResult>=0?'+':''}${yen(netResult)}（差玉${entry.netBalls>=0?'+':''}${entry.netBalls}個換算）`);
   }
 
-  return { efficiency, borderDiff, interval, forwardEV, bufferRatio, constraint, noHitProb, verdict, tone, reasons, expectedAddSpins,
-    netResult, payoutYen, sessionAvgBalls, effectiveAvgBalls, ballsMultiplier, ballsSampleHits };
+  // ---- 勝ち逃げ判定（プラス収支のときだけ） ----
+  let winCheck = null;
+  if(netResult != null && netResult > 0){
+    let wcVerdict, wcTone, wcReasons = [];
+    const targetProgress = (winTarget!=null && winTarget>0) ? netResult/winTarget : null;
+    if(winTarget!=null && winTarget>0 && netResult >= winTarget){
+      wcVerdict = '目標達成'; wcTone = 'good';
+      wcReasons.push(`勝ち目標額 ${yen(winTarget)} に到達しています`);
+    }else if(forwardEV != null){
+      if(forwardEV > 0){
+        wcVerdict = '続行余地あり'; wcTone = 'good';
+        wcReasons.push('この先の期待値はまだプラス見込みです');
+        wcReasons.push('ただし続けるほど、今の勝ち分を減らすリスクもある点は考慮してください');
+      }else{
+        wcVerdict = '勝ち逃げ推奨'; wcTone = 'warn';
+        wcReasons.push('この先の期待値はマイナス圏。勝ち分を確定する選択肢が有力です');
+      }
+    }else{
+      wcVerdict = '判断材料不足'; wcTone = 'warn';
+      wcReasons.push('残り予算・残り時間を入力すると、続行/勝ち逃げの判断材料が増えます');
+    }
+    if(winTarget!=null && winTarget>0 && netResult < winTarget){
+      wcReasons.push(`勝ち目標額まであと${yen(winTarget-netResult)}（進捗${pct(targetProgress)}）`);
+    }
+    const liveHitLogsForWinCheck = (state.activeSession && state.activeSession.hitBallLogs) || [];
+    const lastHit = liveHitLogsForWinCheck[liveHitLogsForWinCheck.length-1];
+    if(lastHit && lastHit.spins!=null && (spins-lastHit.spins) < machine.prob*0.3){
+      wcReasons.push('直近で当たったばかりのため、高確中などであればこの判定が実態と合わない場合があります');
+    }
+    winCheck = { verdict: wcVerdict, tone: wcTone, reasons: wcReasons, targetProgress };
+  }
+
+  return { efficiency: displayEfficiency, borderDiff: displayBorderDiff, measuredEfficiency, effSource, investEfficiency, interval, forwardEV, bufferRatio, constraint, noHitProb, verdict, tone, reasons, expectedAddSpins,
+    netResult, payoutYen, sessionAvgBalls, effectiveAvgBalls, ballsMultiplier, ballsSampleHits, winCheck };
 }
 
 // ---------- formatting ----------
@@ -470,6 +525,8 @@ function renderJudge(){
             <input type="number" id="startCloseMin" placeholder="例: 180">
           </div>
         </div>
+        <label>勝ち目標額（任意・円）</label>
+        <input type="number" id="startWinTarget" placeholder="例: 10000">
         <button class="btn btn-primary" onclick="startSession()">この台で開始</button>
       </div>
       <div class="section-note">開始すると、以後は投資額・回転数を報告するたびに続行/撤退/様子見を判断します。</div>
@@ -484,7 +541,7 @@ function renderJudge(){
 
   let verdictHtml = '';
   if(last){
-    const j = judge(machine, rate, last, prev);
+    const j = judge(machine, rate, last, prev, s.winTarget);
     const gaugePos = Math.max(0, Math.min(100, 50 + (j.borderDiff / (rate.border*0.6)) * 50));
     verdictHtml = `
       <div class="verdict ${j.tone}">
@@ -494,7 +551,7 @@ function renderJudge(){
           <div class="gauge-labels"><span>ボーダー割れ</span><span>ボーダー</span><span>好調</span></div>
         </div>
         <div class="stat-grid">
-          <div class="stat"><div class="k">回転効率</div><div class="v">${num1(j.efficiency)}</div></div>
+          <div class="stat"><div class="k">回転効率 <span class="pill ${j.effSource==='measured'?'pill-good':'pill-warn'}" style="padding:1px 6px;font-size:9px;">${j.effSource==='measured'?'実測':'概算'}</span></div><div class="v">${num1(j.efficiency)}</div></div>
           <div class="stat"><div class="k">ボーダー差</div><div class="v" style="color:${j.borderDiff>=0?'var(--good)':'var(--bad)'}">${j.borderDiff>=0?'+':''}${num1(j.borderDiff)}</div></div>
           ${j.forwardEV!=null?`<div class="stat"><div class="k">フォワード期待収支</div><div class="v" style="color:${j.forwardEV>=0?'var(--good)':'var(--bad)'}">${j.forwardEV>=0?'+':''}${yen(j.forwardEV)}</div></div>`:''}
           ${j.bufferRatio!=null?`<div class="stat"><div class="k">資金バッファ</div><div class="v">${num1(j.bufferRatio)}回分</div></div>`:''}
@@ -505,6 +562,18 @@ function renderJudge(){
         <div class="section-note">参考：ここまで${last.spins}回転無当たりが起こる理論確率は約${pct(j.noHitProb)}（この機種は天井非搭載のため、回転数の多さ自体は次の1回の当選確率に影響しません）</div>
       </div>
     `;
+    if(j.winCheck){
+      const wc = j.winCheck;
+      verdictHtml += `
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <h2 style="margin:0;">勝ち逃げ判定</h2>
+            <span class="pill pill-${wc.tone}">${wc.verdict}</span>
+          </div>
+          <ul style="margin:10px 0 0;padding-left:18px;font-size:13px;color:var(--text);line-height:1.6;">${wc.reasons.map(r=>`<li>${r}</li>`).join('')}</ul>
+        </div>
+      `;
+    }
   }
 
   const logRows = logs.slice().reverse().map((l,i)=>{
@@ -517,7 +586,7 @@ function renderJudge(){
         <h2 style="margin:0;">${machine.name} — ${rate.label}</h2>
         <button class="close-x" onclick="endSessionPrompt()">終了</button>
       </div>
-      <div class="section-note">ボーダー ${rate.border}回転/1000円${s.budgetLimit?` ・ 撤退目安予算 ${yen(s.budgetLimit)}`:''}${s.closeMin?` ・ 閉店目安 ${s.closeMin}分`:''}</div>
+      <div class="section-note">ボーダー ${rate.border}回転/1000円${s.budgetLimit?` ・ 撤退目安予算 ${yen(s.budgetLimit)}`:''}${s.closeMin?` ・ 閉店目安 ${s.closeMin}分`:''}${s.winTarget?` ・ 勝ち目標 ${yen(s.winTarget)}`:''}</div>
     </div>
 
     ${verdictHtml}
@@ -541,10 +610,10 @@ function renderJudge(){
       <label>残り時間（任意・分）</label>
       <input type="number" id="inRemMin" placeholder="閉店までの残り分数">
       <button class="btn btn-primary" onclick="addLog()">この内容で判断する</button>
-      <div class="section-note">差玉は台のデータランプに表示されている純増減（貸出/回収の差）をそのまま入力すればOKです。マイナスでも構いません。</div>
+      <div class="section-note">差玉は台のデータランプに表示されている純増減（貸出/回収の差）をそのまま入力すればOKです。マイナスでも構いません。セッション途中で一部だけ景品交換すると、差玉ベースの実測回転効率が崩れるのでご注意ください。</div>
     </div>
 
-    ${renderHitBallSection(s)}
+    ${renderHitBallSection(s, last?last.spins:null)}
 
     ${renderEffectSection(machine, s)}
 
@@ -555,24 +624,39 @@ function renderJudge(){
   `;
 }
 
-function renderHitBallSection(s){
+function renderHitBallSection(s, currentSpins){
   s.hitBallLogs = s.hitBallLogs || [];
   const recent = s.hitBallLogs.slice().reverse().slice(0,5).map((l,i)=>{
     const n = s.hitBallLogs.length - i;
-    return `<div class="logrow"><span class="l1">${n}回目の当たり</span><span class="l2">${l.balls}個</span></div>`;
+    return `<div class="logrow"><span class="l1">${n}回目の当たり${l.spins!=null?'（'+l.spins+'回転）':''}</span><span class="l2">${l.balls}個</span></div>`;
   }).join('');
   const avgText = s.hitBallLogs.length>0
     ? `このセッションの平均 ${num1(s.hitBallLogs.reduce((a,l)=>a+l.balls,0)/s.hitBallLogs.length)}個/回（${s.hitBallLogs.length}回分）`
     : '';
+  const spinsWithData = s.hitBallLogs.filter(l=>l.spins!=null);
+  let intervalText = '';
+  if(spinsWithData.length>=2){
+    const diffs = [];
+    for(let i=1;i<spinsWithData.length;i++){
+      const d = spinsWithData[i].spins - spinsWithData[i-1].spins;
+      if(d>0) diffs.push(d);
+    }
+    if(diffs.length>0){
+      const avgInterval = diffs.reduce((a,d)=>a+d,0)/diffs.length;
+      intervalText = `平均当たり間隔（実測・このセッション） 約${num1(avgInterval)}回転（${diffs.length}区間分）`;
+    }
+  }
   return `
     <div class="card">
       <h2>当たり出玉ログ（任意）</h2>
-      <div class="section-note">当たりが終わったタイミングで、そのアタリ単体の獲得出玉を記録すると、実測の平均出玉の精度が上がります（差玉のような累計ではなく、その1回分の獲得数）。</div>
+      <div class="section-note">当たりが終わったタイミングで、そのアタリ単体の獲得出玉を記録すると、実測の平均出玉の精度が上がります（差玉のような累計ではなく、その1回分の獲得数）。回転数も記録すると当たり間隔の実測や、回転効率の精度向上に使われます。</div>
       <div class="row">
-        <input type="number" id="hitBallInput" placeholder="例: 1500">
-        <button class="btn btn-primary btn-sm" style="margin-top:0;" onclick="recordHitBalls()">この当たりを記録</button>
+        <div><label style="margin-top:0;">この当たり時点の累計回転数（任意）</label><input type="number" id="hitSpinsInput" value="${currentSpins!=null?currentSpins:''}" placeholder="例: 312"></div>
+        <div><label style="margin-top:0;">獲得出玉(個)</label><input type="number" id="hitBallInput" placeholder="例: 1500"></div>
       </div>
+      <button class="btn btn-primary btn-sm" onclick="recordHitBalls()">この当たりを記録</button>
       ${avgText?`<div class="section-note" style="margin-top:8px;">${avgText}</div>`:''}
+      ${intervalText?`<div class="section-note">${intervalText}</div>`:''}
       ${recent ? `<div style="margin-top:8px;">${recent}</div>` : ''}
     </div>
   `;
@@ -582,9 +666,11 @@ function recordHitBalls(){
   const raw = document.getElementById('hitBallInput').value;
   const balls = parseFloat(raw);
   if(isNaN(balls) || balls<=0){ toast('獲得出玉(個)を入力してください'); return; }
+  const spinsRaw = document.getElementById('hitSpinsInput').value;
+  const spins = spinsRaw==='' ? null : parseFloat(spinsRaw);
   const s = state.activeSession;
   s.hitBallLogs = s.hitBallLogs || [];
-  s.hitBallLogs.push({ balls });
+  s.hitBallLogs.push({ balls, spins: (spins!=null && !isNaN(spins)) ? spins : null });
   persist(); render();
   toast(s.hitBallLogs.length+'回目の当たりを記録しました');
 }
@@ -653,12 +739,14 @@ function startSession(){
   const rateId = document.getElementById('startRate').value;
   const budget = parseFloat(document.getElementById('startBudget').value);
   const closeMin = parseFloat(document.getElementById('startCloseMin').value);
+  const winTarget = parseFloat(document.getElementById('startWinTarget').value);
   state.activeSession = {
     id: uid('sess'),
     date: new Date().toISOString().slice(0,10),
     machineId, rateId,
     budgetLimit: isNaN(budget)?null:budget,
     closeMin: isNaN(closeMin)?null:closeMin,
+    winTarget: isNaN(winTarget)?null:winTarget,
     logs: []
   };
   persist(); render();
@@ -812,7 +900,7 @@ function renderMachines(){
       <div class="logrow" id="rateRow_${r.id}">
         <span class="l1">${esc(r.label)}（${r.category}）</span>
         <span class="l2">
-          B${r.border} / ${r.yenPerBall}円/個
+          B${r.border} / 換金${r.yenPerBall}円・貸出${lendYenOf(r)}円
           <button class="close-x" style="font-size:12px;" onclick="showEditRate('${m.id}','${r.id}')">編集</button>
           <button class="close-x" style="font-size:12px;color:var(--bad);" onclick="deleteRate('${m.id}','${r.id}')">✕</button>
         </span>
@@ -954,14 +1042,21 @@ function showAddRate(machineId){
     <input type="text" id="newRateLabel_${machineId}" placeholder="例: 3.57円(等価4円)">
     <div class="row">
       <div><label>区分</label>
-        <select id="newRateCat_${machineId}"><option>4円系</option><option>1円系</option></select>
+        <select id="newRateCat_${machineId}" onchange="onNewRateCatChange('${machineId}')"><option>4円系</option><option>1円系</option></select>
       </div>
       <div><label>ボーダー(回転/1000円)</label><input type="number" id="newRateBorder_${machineId}" placeholder="例: 17.2"></div>
     </div>
-    <label>換金レート(円/個)</label>
-    <input type="number" id="newRateYen_${machineId}" placeholder="例: 4">
+    <label>換金単価(円/個) ― 玉を換金するときの価格</label>
+    <input type="number" id="newRateYen_${machineId}" placeholder="例: 3.57">
+    <label>貸出単価(円/個) ― 玉を借りるときの価格（4円系は通常4円、1円系は店により0.8〜1.0円）</label>
+    <input type="number" id="newRateLend_${machineId}" value="4" placeholder="例: 4">
     <button class="btn btn-primary btn-sm" onclick="addRate('${machineId}')">追加</button>
   `;
+}
+
+function onNewRateCatChange(machineId){
+  const cat = document.getElementById('newRateCat_'+machineId).value;
+  document.getElementById('newRateLend_'+machineId).value = defaultLendYen(cat);
 }
 
 function addRate(machineId){
@@ -970,8 +1065,10 @@ function addRate(machineId){
   const category = document.getElementById('newRateCat_'+machineId).value;
   const border = parseFloat(document.getElementById('newRateBorder_'+machineId).value);
   const yenPerBall = parseFloat(document.getElementById('newRateYen_'+machineId).value);
+  const lendYenRaw = document.getElementById('newRateLend_'+machineId).value;
+  const lendYen = lendYenRaw==='' ? defaultLendYen(category) : parseFloat(lendYenRaw);
   if(!label || isNaN(border) || isNaN(yenPerBall)){ toast('内容を入力してください'); return; }
-  m.rates.push({ id: uid('r'), label, category, border, yenPerBall });
+  m.rates.push({ id: uid('r'), label, category, border, yenPerBall, lendYen });
   persist(); render();
 }
 
@@ -1023,8 +1120,10 @@ function showEditRate(machineId, rateId){
       </div>
       <div><label>ボーダー(回転/1000円)</label><input type="number" id="erBorder_${rateId}" value="${r.border}"></div>
     </div>
-    <label>換金レート(円/個)</label>
+    <label>換金単価(円/個) ― 玉を換金するときの価格</label>
     <input type="number" id="erYen_${rateId}" value="${r.yenPerBall}">
+    <label>貸出単価(円/個) ― 玉を借りるときの価格（換金単価とは別物）</label>
+    <input type="number" id="erLend_${rateId}" value="${lendYenOf(r)}">
     <button class="btn btn-primary btn-sm" onclick="saveRateEdit('${machineId}','${rateId}')">保存</button>
   `;
 }
@@ -1036,8 +1135,9 @@ function saveRateEdit(machineId, rateId){
   const category = document.getElementById('erCat_'+rateId).value;
   const border = parseFloat(document.getElementById('erBorder_'+rateId).value);
   const yenPerBall = parseFloat(document.getElementById('erYen_'+rateId).value);
-  if(!label || isNaN(border) || isNaN(yenPerBall)){ toast('内容を確認してください'); return; }
-  r.label = label; r.category = category; r.border = border; r.yenPerBall = yenPerBall;
+  const lendYen = parseFloat(document.getElementById('erLend_'+rateId).value);
+  if(!label || isNaN(border) || isNaN(yenPerBall) || isNaN(lendYen)){ toast('内容を確認してください'); return; }
+  r.label = label; r.category = category; r.border = border; r.yenPerBall = yenPerBall; r.lendYen = lendYen;
   persist(); render();
   toast('レート情報を更新しました');
 }
@@ -1233,6 +1333,7 @@ window.deleteSession = deleteSession;
 window.addMachine = addMachine;
 window.deleteMachine = deleteMachine;
 window.showAddRate = showAddRate;
+window.onNewRateCatChange = onNewRateCatChange;
 window.addRate = addRate;
 window.showEditMachine = showEditMachine;
 window.saveMachineEdit = saveMachineEdit;
