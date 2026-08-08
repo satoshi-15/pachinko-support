@@ -273,6 +273,8 @@ function lendYenOf(rate){ return rate.lendYen != null ? rate.lendYen : defaultLe
 function findEffect(machine, effectId){ return machine && machine.effects ? machine.effects.find(e=>e.id===effectId) : null; }
 const EFFECT_CATEGORIES = ['保留','リーチ前予告','リーチ後予告','リーチ','その他'];
 let pendingEffectId = null;
+let reportNetBallsMode = 'direct'; // 'direct'(差玉を直接入力) | 'mochidama'(持ち球から自動計算)
+function setNetBallsMode(mode){ reportNetBallsMode = mode; render(); }
 function uid(p){ return p+'_'+Math.random().toString(36).slice(2,9); }
 
 // ---------- judgment core ----------
@@ -577,7 +579,7 @@ function renderJudge(){
   }
 
   const logRows = logs.slice().reverse().map((l,i)=>{
-    return `<div class="logrow"><span class="l1">${esc(l.label)}</span><span class="l2">${yen(l.investment)} / ${l.spins}回転 / 初当${l.hits}${l.netBalls!=null?' / 差玉'+(l.netBalls>=0?'+':'')+l.netBalls:''}</span></div>`;
+    return `<div class="logrow"><span class="l1">${esc(l.label)}</span><span class="l2">${yen(l.investment)} / ${l.spins}回転 / 初当${l.hits}${l.netBalls!=null?' / 差玉'+(l.netBalls>=0?'+':'')+l.netBalls:''}${l.mochidama!=null?'（持ち球'+l.mochidama+'個より計算）':''}</span></div>`;
   }).join('');
 
   return `
@@ -599,8 +601,16 @@ function renderJudge(){
       </div>
       <div class="row">
         <div><label>初当たり累計</label><input type="number" id="inHits" value="${last?last.hits:0}"></div>
-        <div><label>現在の差玉（任意・個）</label><input type="number" id="inNetBalls" value="${last&&last.netBalls!=null?last.netBalls:''}" placeholder="台のデータ表示のまま"></div>
       </div>
+      <label>差玉の入力方法</label>
+      <div class="row">
+        <button type="button" class="btn ${reportNetBallsMode==='direct'?'btn-primary':'btn-ghost'} btn-sm" style="margin-top:0;" onclick="setNetBallsMode('direct')">差玉を直接入力</button>
+        <button type="button" class="btn ${reportNetBallsMode==='mochidama'?'btn-primary':'btn-ghost'} btn-sm" style="margin-top:0;" onclick="setNetBallsMode('mochidama')">持ち球から自動計算</button>
+      </div>
+      ${reportNetBallsMode==='direct'
+        ? `<label>現在の差玉（任意・個）</label><input type="number" id="inNetBalls" value="${last&&last.netBalls!=null?last.netBalls:''}" placeholder="台のデータ表示のまま">`
+        : `<label>現在の持ち球（任意・個）</label><input type="number" id="inMochidama" placeholder="今、手元にある玉数">`
+      }
       <label>ラベル（任意）</label>
       <input type="text" id="inLabel" placeholder="例: 21:00">
       <div class="row">
@@ -610,7 +620,7 @@ function renderJudge(){
       <label>残り時間（任意・分）</label>
       <input type="number" id="inRemMin" placeholder="閉店までの残り分数">
       <button class="btn btn-primary" onclick="addLog()">この内容で判断する</button>
-      <div class="section-note">差玉は台のデータランプに表示されている純増減（貸出/回収の差）をそのまま入力すればOKです。マイナスでも構いません。セッション途中で一部だけ景品交換すると、差玉ベースの実測回転効率が崩れるのでご注意ください。</div>
+      <div class="section-note">差玉は台のデータランプに表示されている純増減（貸出/回収の差）をそのまま入力すればOKです。マイナスでも構いません。データ表示が無い台では「持ち球から自動計算」に切り替えると、残り玉数と貸出単価から差玉を計算します。どちらの方式でも、セッション途中の一部景品交換や貯玉（貯玉玉での再プレイ）を使うと計算がずれるのでご注意ください。</div>
     </div>
 
     ${renderHitBallSection(s, last?last.spins:null)}
@@ -758,13 +768,32 @@ function addLog(){
   const hits = parseFloat(document.getElementById('inHits').value);
   if(isNaN(inv) || isNaN(spins)){ toast('投資額と回転数を入力してください'); return; }
   const label = document.getElementById('inLabel').value || (state.activeSession.logs.length===0 ? '開始' : `報告${state.activeSession.logs.length+1}`);
-  const netBallsRaw = document.getElementById('inNetBalls').value;
   const remBudgetRaw = document.getElementById('inRemBudget').value;
   const elapsedRaw = document.getElementById('inElapsed').value;
   const remMinRaw = document.getElementById('inRemMin').value;
+
+  let netBalls = null, mochidama = null;
+  if(reportNetBallsMode==='mochidama'){
+    const mochidamaRaw = document.getElementById('inMochidama').value;
+    if(mochidamaRaw !== ''){
+      mochidama = parseFloat(mochidamaRaw);
+      const machine = findMachine(state.activeSession.machineId);
+      const rate = findRate(machine, state.activeSession.rateId);
+      const lendYen = lendYenOf(rate);
+      if(lendYen > 0){
+        netBalls = Math.round(mochidama - inv/lendYen);
+      }else{
+        toast('貸出単価が未設定のため、持ち球からの差玉計算ができません');
+      }
+    }
+  }else{
+    const netBallsRaw = document.getElementById('inNetBalls').value;
+    netBalls = netBallsRaw==='' ? null : parseFloat(netBallsRaw);
+  }
+
   const entry = {
     label, investment: inv, spins, hits: isNaN(hits)?0:hits,
-    netBalls: netBallsRaw==='' ? null : parseFloat(netBallsRaw),
+    netBalls, mochidama,
     remainingBudget: remBudgetRaw==='' ? null : parseFloat(remBudgetRaw),
     elapsedMinutes: elapsedRaw==='' ? null : parseFloat(elapsedRaw),
     remainingMinutes: remMinRaw==='' ? null : parseFloat(remMinRaw)
@@ -816,6 +845,7 @@ function renderHistory(){
     const m = findMachine(s.machineId);
     const r = m ? findRate(m, s.rateId) : null;
     s.effectLogs = s.effectLogs || [];
+    s.hitBallLogs = s.hitBallLogs || [];
     let effectBlock = '';
     if(m && (m.effects||[]).length>0){
       if(openHistoryEffectSessionId === s.id){
@@ -855,15 +885,127 @@ function renderHistory(){
     }
     return `
       <div class="sess-item">
-        <div class="top"><span>${s.date} ${m?esc(m.name):'(削除済み機種)'}</span><span>${s.hits>0?'当 x'+s.hits:'初当なし'}</span></div>
+        <div class="top"><span>${s.date} ${m?esc(m.name):'(削除済み機種)'}</span><span>${s.hits>0?'当 x'+s.hits:'初当なし'} <button class="close-x" style="font-size:12px;" onclick="toggleEditSession('${s.id}')">編集</button></span></div>
         <div class="meta">${r?esc(r.label):''} ・ 投資${yen(s.finalInvestment)} ・ ${s.finalSpins}回転${s.finalNetBalls!=null?' ・ 差玉'+(s.finalNetBalls>=0?'+':'')+s.finalNetBalls:''}${(s.hitBallLogs&&s.hitBallLogs.length)?' ・ 出玉ログ'+s.hitBallLogs.length+'件':''}</div>
         ${s.memo?`<div class="memo">${esc(s.memo)}</div>`:''}
+        ${editingSessionId===s.id?renderSessionEditForm(s):''}
         ${effectBlock}
         <button class="btn btn-danger btn-sm" onclick="deleteSession('${s.id}')">削除</button>
       </div>
     `;
   }).join('');
   return `<div class="card"><h2>セッション記録一覧</h2></div>${items}`;
+}
+
+let editingSessionId = null;
+function toggleEditSession(sessionId){
+  editingSessionId = (editingSessionId===sessionId) ? null : sessionId;
+  render();
+}
+
+function renderSessionEditForm(s){
+  s.hitBallLogs = s.hitBallLogs || [];
+  const machineOpts = state.machines.map(m=>`<option value="${m.id}" ${m.id===s.machineId?'selected':''}>${esc(m.name)}</option>`).join('');
+  const curMachine = findMachine(s.machineId) || state.machines[0];
+  const rateOpts = (curMachine?curMachine.rates:[]).map(r=>`<option value="${r.id}" ${r.id===s.rateId?'selected':''}>${esc(r.label)}</option>`).join('');
+  const hitRows = s.hitBallLogs.map((l,idx)=>`
+    <div class="row" style="align-items:center;">
+      <input type="number" id="esHitSpins_${s.id}_${idx}" value="${l.spins!=null?l.spins:''}" placeholder="回転数">
+      <input type="number" id="esHitBalls_${s.id}_${idx}" value="${l.balls}" placeholder="出玉">
+      <button class="close-x" style="color:var(--bad);flex:none;" onclick="deleteSessionHitLog('${s.id}',${idx})">✕</button>
+    </div>
+  `).join('');
+  const mismatchWarn = s.hitBallLogs.length !== s.hits
+    ? `<div class="section-note" style="color:var(--warn);">当たり出玉ログの件数(${s.hitBallLogs.length}件)と初当たり累計(${s.hits}回)が一致していません。実測回転効率が無効化されます。</div>`
+    : '';
+  return `
+    <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line);">
+      <label>日付</label>
+      <input type="text" id="esDate_${s.id}" value="${esc(s.date)}">
+      <div class="row">
+        <div><label>機種</label><select id="esMachine_${s.id}" onchange="onEditSessionMachineChange('${s.id}')">${machineOpts}</select></div>
+        <div><label>レート</label><select id="esRate_${s.id}">${rateOpts}</select></div>
+      </div>
+      <div class="row">
+        <div><label>投資額(円)</label><input type="number" id="esInv_${s.id}" value="${s.finalInvestment}"></div>
+        <div><label>回転数</label><input type="number" id="esSpins_${s.id}" value="${s.finalSpins}"></div>
+      </div>
+      <div class="row">
+        <div><label>初当たり累計</label><input type="number" id="esHits_${s.id}" value="${s.hits}"></div>
+        <div><label>差玉</label><input type="number" id="esNetBalls_${s.id}" value="${s.finalNetBalls!=null?s.finalNetBalls:''}"></div>
+      </div>
+      <label>メモ</label>
+      <textarea id="esMemo_${s.id}" style="width:100%;height:60px;background:var(--surface2);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px;font-family:var(--sans);font-size:13px;">${esc(s.memo||'')}</textarea>
+
+      <div class="section-note" style="margin-top:10px;">当たり出玉ログ（回転数 / 出玉）</div>
+      ${hitRows || '<div class="empty" style="padding:10px 0;">記録なし</div>'}
+      ${mismatchWarn}
+      <div class="row" style="align-items:center;">
+        <input type="number" id="esNewHitSpins_${s.id}" placeholder="回転数">
+        <input type="number" id="esNewHitBalls_${s.id}" placeholder="出玉">
+        <button class="btn btn-ghost btn-sm" style="flex:none;margin-top:0;" onclick="addSessionHitLog('${s.id}')">追加</button>
+      </div>
+
+      <div class="row" style="margin-top:12px;">
+        <button class="btn btn-ghost" onclick="toggleEditSession('${s.id}')">閉じる</button>
+        <button class="btn btn-primary" onclick="saveSessionEdit('${s.id}')">保存</button>
+      </div>
+    </div>
+  `;
+}
+
+function onEditSessionMachineChange(sessionId){
+  const machineId = document.getElementById('esMachine_'+sessionId).value;
+  const m = findMachine(machineId);
+  const sel = document.getElementById('esRate_'+sessionId);
+  sel.innerHTML = m.rates.map(r=>`<option value="${r.id}">${esc(r.label)}</option>`).join('');
+}
+
+function addSessionHitLog(sessionId){
+  const s = state.sessions.find(x=>x.id===sessionId);
+  const ballsRaw = document.getElementById('esNewHitBalls_'+sessionId).value;
+  const balls = parseFloat(ballsRaw);
+  if(isNaN(balls) || balls<=0){ toast('獲得出玉(個)を入力してください'); return; }
+  const spinsRaw = document.getElementById('esNewHitSpins_'+sessionId).value;
+  const spins = spinsRaw==='' ? null : parseFloat(spinsRaw);
+  s.hitBallLogs = s.hitBallLogs || [];
+  s.hitBallLogs.push({ balls, spins: (spins!=null && !isNaN(spins)) ? spins : null });
+  persist(); render();
+}
+
+function deleteSessionHitLog(sessionId, idx){
+  askConfirm('この当たりの記録を削除しますか？', '削除する').then(ok=>{
+    if(!ok) return;
+    const s = state.sessions.find(x=>x.id===sessionId);
+    s.hitBallLogs.splice(idx,1);
+    persist(); render();
+  });
+}
+
+function saveSessionEdit(sessionId){
+  const s = state.sessions.find(x=>x.id===sessionId);
+  const date = document.getElementById('esDate_'+sessionId).value.trim();
+  const machineId = document.getElementById('esMachine_'+sessionId).value;
+  const rateId = document.getElementById('esRate_'+sessionId).value;
+  const inv = parseFloat(document.getElementById('esInv_'+sessionId).value);
+  const spins = parseFloat(document.getElementById('esSpins_'+sessionId).value);
+  const hits = parseFloat(document.getElementById('esHits_'+sessionId).value);
+  const netBallsRaw = document.getElementById('esNetBalls_'+sessionId).value;
+  const memo = document.getElementById('esMemo_'+sessionId).value;
+  if(!date || isNaN(inv) || isNaN(spins) || isNaN(hits)){ toast('内容を確認してください'); return; }
+  s.date = date; s.machineId = machineId; s.rateId = rateId;
+  s.finalInvestment = inv; s.finalSpins = spins; s.hits = hits;
+  s.finalNetBalls = netBallsRaw==='' ? null : parseFloat(netBallsRaw);
+  s.memo = memo;
+  s.hitBallLogs = (s.hitBallLogs||[]).map((l,idx)=>{
+    const ballsRaw = document.getElementById('esHitBalls_'+sessionId+'_'+idx).value;
+    const spinsRaw = document.getElementById('esHitSpins_'+sessionId+'_'+idx).value;
+    const balls = parseFloat(ballsRaw);
+    return { balls: isNaN(balls)?l.balls:balls, spins: spinsRaw===''?null:parseFloat(spinsRaw) };
+  });
+  editingSessionId = null;
+  persist(); render();
+  toast('セッションを更新しました');
 }
 
 function toggleHistoryEffectPicker(sessionId){
@@ -1217,96 +1359,105 @@ function deleteEffect(machineId, effectId){
 }
 
 // ============ ANALYSIS TAB ============
+let analysisMachineId = null;
+
 function renderAnalysis(){
   if(state.machines.length===0){
     return `<div class="card"><div class="empty">機種を登録すると分析が表示されます</div></div>`;
   }
+  if(!analysisMachineId || !state.machines.find(m=>m.id===analysisMachineId)){
+    analysisMachineId = state.machines[0].id;
+  }
+  const target = findMachine(analysisMachineId);
 
-  // ①通算成績（レート合算）
-  const totalRows = state.machines.map(m=>{
-    const sess = state.sessions.filter(s=>s.machineId===m.id);
-    const spins = sess.reduce((a,s)=>a+s.finalSpins,0);
-    const hits = sess.reduce((a,s)=>a+s.hits,0);
-    const measured = hits>0 ? spins/hits : null;
-    const weight = measured!=null ? measured/m.prob : null;
-    return `<tr><td>${esc(m.name)}</td><td>1/${m.prob}</td><td>${spins}</td><td>${hits}</td>
-      <td>${measured!=null?'1/'+num1(measured):'―'}</td><td>${weight!=null?num1(weight)+'倍':'―'}</td></tr>`;
-  }).join('');
+  const machineTabs = state.machines.map(m=>
+    `<button class="btn ${m.id===analysisMachineId?'btn-primary':'btn-ghost'} btn-sm" style="margin-right:6px;margin-bottom:6px;" onclick="selectAnalysisMachine('${m.id}')">${esc(m.name)}</button>`
+  ).join('');
 
-  // ②レート区分別 投資効率
+  const sess = state.sessions.filter(s=>s.machineId===target.id);
+
+  // ①通算成績（選択中機種のみ）
+  const totalSpins = sess.reduce((a,s)=>a+s.finalSpins,0);
+  const totalHits = sess.reduce((a,s)=>a+s.hits,0);
+  const measuredProb = totalHits>0 ? totalSpins/totalHits : null;
+  const weight = measuredProb!=null ? measuredProb/target.prob : null;
+
+  // ②レート区分別 投資効率（選択中機種のみ）
   let rateRows = '';
-  state.machines.forEach(m=>{
-    const cats = [...new Set(m.rates.map(r=>r.category))];
-    cats.forEach(cat=>{
-      const rateIds = m.rates.filter(r=>r.category===cat).map(r=>r.id);
-      const sess = state.sessions.filter(s=>s.machineId===m.id && rateIds.includes(s.rateId));
-      if(sess.length===0) return;
-      const inv = sess.reduce((a,s)=>a+s.finalInvestment,0);
-      const spins = sess.reduce((a,s)=>a+s.finalSpins,0);
-      const eff = inv>0 ? spins/(inv/1000) : 0;
-      rateRows += `<tr><td>${esc(m.name)}</td><td>${cat}</td><td>${yen(inv)}</td><td>${spins}</td><td>${num1(eff)}</td></tr>`;
-    });
+  const cats = [...new Set(target.rates.map(r=>r.category))];
+  cats.forEach(cat=>{
+    const rateIds = target.rates.filter(r=>r.category===cat).map(r=>r.id);
+    const catSess = sess.filter(s=>rateIds.includes(s.rateId));
+    if(catSess.length===0) return;
+    const inv = catSess.reduce((a,s)=>a+s.finalInvestment,0);
+    const spins = catSess.reduce((a,s)=>a+s.finalSpins,0);
+    const eff = inv>0 ? spins/(inv/1000) : 0;
+    rateRows += `<tr><td>${cat}</td><td>${yen(inv)}</td><td>${spins}</td><td>${num1(eff)}</td></tr>`;
   });
 
-  // ③確率分布（最初の機種を対象、実戦データをハイライト）
-  const target = state.machines[0];
+  // ③確率分布（選択中機種、実戦データをハイライト）
   const milestones = [0,50,100,150,200,250,300,350,400,450,500,600,700,800,900,1000];
-  const actualSpins = state.sessions.filter(s=>s.machineId===target.id).map(s=>s.finalSpins);
+  const actualSpins = sess.map(s=>s.finalSpins);
   const distRows = milestones.map(n=>{
     const noHit = Math.pow(1-1/target.prob, n);
     const isNear = actualSpins.some(a=>Math.abs(a-n)<25);
     return `<tr class="${isNear?'hl':''}"><td>${n}</td><td>${pct(noHit)}</td><td>${pct(1-noHit)}</td></tr>`;
   }).join('');
 
-  // ④出玉実績（当たり出玉ログの実測平均 vs 公表値）
-  const ballsRows = state.machines.map(m=>{
-    let hits = 0, balls = 0;
-    state.sessions.filter(s=>s.machineId===m.id).forEach(s=>{
-      (s.hitBallLogs||[]).forEach(l=>{ hits++; balls += l.balls; });
-    });
-    const measured = hits>0 ? balls/hits : null;
-    const mult = measured!=null ? measured/m.avgBalls : null;
-    return `<tr><td>${esc(m.name)}</td><td>${m.avgBalls}個</td><td>${hits}</td><td>${measured!=null?num1(measured)+'個':'―'}</td><td>${mult!=null?num1(mult)+'倍':'―'}</td></tr>`;
-  }).join('');
+  // ④出玉実績（当たり出玉ログの実測平均 vs 公表値、選択中機種）
+  let ballHits = 0, ballSum = 0;
+  sess.forEach(s=>{ (s.hitBallLogs||[]).forEach(l=>{ ballHits++; ballSum += l.balls; }); });
+  const measuredBalls = ballHits>0 ? ballSum/ballHits : null;
+  const ballsMult = measuredBalls!=null ? measuredBalls/target.avgBalls : null;
 
-  // ⑤演出別的中率
+  // ⑤演出別的中率（選択中機種）
   let effectRows = '';
-  state.machines.forEach(m=>{
-    const allLogs = [];
-    state.sessions.filter(s=>s.machineId===m.id).forEach(s=>allLogs.push(...(s.effectLogs||[])));
-    if(state.activeSession && state.activeSession.machineId===m.id){
-      allLogs.push(...(state.activeSession.effectLogs||[]));
-    }
-    EFFECT_CATEGORIES.forEach(cat=>{
-      (m.effects||[]).filter(e=>(e.category||'その他')===cat).forEach(e=>{
-        const logs = allLogs.filter(l=>l.effectId===e.id);
-        if(logs.length===0) return;
-        const hits = logs.filter(l=>l.result==='hit').length;
-        const rate = hits/logs.length;
-        const lowSample = logs.length < 20;
-        effectRows += `<tr><td>${esc(m.name)} / ${cat} / ${esc(e.name)}${lowSample?' <span class="pill pill-warn">サンプル少</span>':''}</td><td>${logs.length}</td><td>${hits}</td><td>${pct(rate)}</td><td>${e.publishedRate!=null?(e.publishedRate+'%'):'―'}</td></tr>`;
-      });
+  const allEffLogs = [];
+  sess.forEach(s=>allEffLogs.push(...(s.effectLogs||[])));
+  if(state.activeSession && state.activeSession.machineId===target.id){
+    allEffLogs.push(...(state.activeSession.effectLogs||[]));
+  }
+  EFFECT_CATEGORIES.forEach(cat=>{
+    (target.effects||[]).filter(e=>(e.category||'その他')===cat).forEach(e=>{
+      const logs = allEffLogs.filter(l=>l.effectId===e.id);
+      if(logs.length===0) return;
+      const hits = logs.filter(l=>l.result==='hit').length;
+      const rate = hits/logs.length;
+      const lowSample = logs.length < 20;
+      effectRows += `<tr><td>${cat} / ${esc(e.name)}${lowSample?' <span class="pill pill-warn">サンプル少</span>':''}</td><td>${logs.length}</td><td>${hits}</td><td>${pct(rate)}</td><td>${e.publishedRate!=null?(e.publishedRate+'%'):'―'}</td></tr>`;
     });
   });
 
   return `
+    <div class="card">${machineTabs}</div>
     <div class="card">
       <h2>① 通算成績（レート合算・当たりやすさの実力）</h2>
-      <table><tr><th>機種</th><th>確率</th><th>回転</th><th>初当</th><th>実測</th><th>重さ</th></tr>${totalRows}</table>
+      <div class="stat-grid">
+        <div class="stat"><div class="k">公表確率</div><div class="v">1/${target.prob}</div></div>
+        <div class="stat"><div class="k">回転数</div><div class="v">${totalSpins}</div></div>
+        <div class="stat"><div class="k">初当たり</div><div class="v">${totalHits}回</div></div>
+        <div class="stat"><div class="k">実測確率</div><div class="v">${measuredProb!=null?'1/'+num1(measuredProb):'―'}</div></div>
+      </div>
+      ${weight!=null?`<div class="section-note">実測の重さは公表確率の${num1(weight)}倍です。</div>`:''}
     </div>
     <div class="card">
       <h2>② レート区分別 投資効率</h2>
-      ${rateRows ? `<table><tr><th>機種</th><th>区分</th><th>投資</th><th>回転</th><th>効率</th></tr>${rateRows}</table>` : '<div class="empty">まだデータがありません</div>'}
+      ${rateRows ? `<table><tr><th>区分</th><th>投資</th><th>回転</th><th>効率</th></tr>${rateRows}</table>` : '<div class="empty">まだデータがありません</div>'}
       <div class="section-note">4円系・1円系は投資額の単位が違うため、効率は区分ごとに別集計しています。</div>
     </div>
     <div class="card">
-      <h2>③ 確率分布 — ${target.name}</h2>
+      <h2>③ 確率分布</h2>
       <table><tr><th>回転数</th><th>無当たり確率</th><th>当選済確率</th></tr>${distRows}</table>
       <div class="section-note">黄色行は実戦セッションの最終回転数に近い理論値です。</div>
     </div>
     <div class="card">
       <h2>④ 出玉実績（実測平均出玉 vs 公表値）</h2>
-      <table><tr><th>機種</th><th>公表</th><th>初当</th><th>実測平均</th><th>倍率</th></tr>${ballsRows}</table>
+      <div class="stat-grid">
+        <div class="stat"><div class="k">公表出玉</div><div class="v">${target.avgBalls}個</div></div>
+        <div class="stat"><div class="k">サンプル</div><div class="v">${ballHits}回</div></div>
+        <div class="stat"><div class="k">実測平均</div><div class="v">${measuredBalls!=null?num1(measuredBalls)+'個':'―'}</div></div>
+        <div class="stat"><div class="k">倍率</div><div class="v">${ballsMult!=null?num1(ballsMult)+'倍':'―'}</div></div>
+      </div>
       <div class="section-note">判断タブの「当たり出玉ログ」に記録したデータのみ集計しています。判断タブの期待値計算にも、この実測値を公表値とブレンドして反映しています（サンプルが少ないうちは公表値寄り、増えるほど実測値寄りになります）。</div>
     </div>
     <div class="card">
@@ -1316,6 +1467,8 @@ function renderAnalysis(){
     </div>
   `;
 }
+
+function selectAnalysisMachine(id){ analysisMachineId = id; render(); }
 
 // ---------- events ----------
 function bindEvents(){
@@ -1328,6 +1481,13 @@ function bindEvents(){
 window.onStartMachineChange = onStartMachineChange;
 window.startSession = startSession;
 window.addLog = addLog;
+window.setNetBallsMode = setNetBallsMode;
+window.selectAnalysisMachine = selectAnalysisMachine;
+window.toggleEditSession = toggleEditSession;
+window.onEditSessionMachineChange = onEditSessionMachineChange;
+window.addSessionHitLog = addSessionHitLog;
+window.deleteSessionHitLog = deleteSessionHitLog;
+window.saveSessionEdit = saveSessionEdit;
 window.endSessionPrompt = endSessionPrompt;
 window.deleteSession = deleteSession;
 window.addMachine = addMachine;
