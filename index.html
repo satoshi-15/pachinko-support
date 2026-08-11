@@ -282,7 +282,7 @@ const BALLS_PRIOR_HITS = 20; // 公表値をこの回数分のサンプルとし
 
 function judge(machine, rate, entry, prevEntry, winTarget){
   const inv = entry.investment, spins = entry.spins;
-  // 投資額(現金)ベースの効率。フォワード期待値等、将来予測ロジックはこちらを使い続ける（持ち球はいずれ尽きるため）
+  // 投資額(現金)ベースの効率。区間トレンド比較の基準としてのみ使う（下記の直近区間コメント参照）
   const investEfficiency = inv>0 ? spins/(inv/1000) : 0;
   const investBorderDiff = investEfficiency - rate.border;
 
@@ -295,8 +295,6 @@ function judge(machine, rate, entry, prevEntry, winTarget){
       interval = { efficiency: ie, diff: ie - rate.border, dInv, dSpins };
     }
   }
-
-  const useEff = investEfficiency > 0 ? investEfficiency : rate.border;
 
   // ---- 当たり出玉ログ（このセッション＋過去セッション）を公表値とブレンドして期待出玉を推定 ----
   // 「当たり出玉ログ」は当たり1回ごとの獲得出玉を記録したもの（差玉のような累計値ではない）なので、
@@ -333,6 +331,11 @@ function judge(machine, rate, entry, prevEntry, winTarget){
   }
   const displayEfficiency = measuredEfficiency!=null ? measuredEfficiency : investEfficiency;
   const displayBorderDiff = displayEfficiency - rate.border;
+
+  // フォワード期待値・資金バッファは、持ち球消費分も含めた実測ペース(displayEfficiency)を使う。
+  // 投資額ベースのままだと、当たり出玉を使って回した分が「無料の回転」として消え、
+  // 実力より遥かに高いペースで将来予測してしまう（資金バッファ・期待収支が過大評価される）。
+  const useEff = displayEfficiency > 0 ? displayEfficiency : rate.border;
 
   // ---- 今セッションの収支（差玉をそのまま円換算。差玉は台のデータランプの純増減をそのまま転記する想定） ----
   let payoutYen = null, netResult = null;
