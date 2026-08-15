@@ -299,22 +299,24 @@ function judge(machine, rate, entry, prevEntry, winTarget){
   // ---- 当たり出玉ログ（このセッション＋過去セッション）を公表値とブレンドして期待出玉を推定 ----
   // 「当たり出玉ログ」は当たり1回ごとの獲得出玉を記録したもの（差玉のような累計値ではない）なので、
   // そのまま合計/件数で平均獲得出玉の実測値になる。
+  // 「実際に増えた持ち球(actualBalls)」が記録されていればそちらを優先する（大当たり中の消費分を反映するため）。
+  const netBallsOf = l => l.actualBalls!=null ? l.actualBalls : l.balls;
   let histHits = 0, histBalls = 0;
   state.sessions.forEach(s=>{
     if(s.machineId===machine.id && (s.hitBallLogs||[]).length>0){
       histHits += s.hitBallLogs.length;
-      histBalls += s.hitBallLogs.reduce((a,l)=>a+l.balls, 0);
+      histBalls += s.hitBallLogs.reduce((a,l)=>a+netBallsOf(l), 0);
     }
   });
   const liveHitLogs = (state.activeSession && state.activeSession.hitBallLogs) || [];
   if(liveHitLogs.length>0){
     histHits += liveHitLogs.length;
-    histBalls += liveHitLogs.reduce((a,l)=>a+l.balls, 0);
+    histBalls += liveHitLogs.reduce((a,l)=>a+netBallsOf(l), 0);
   }
   const ballsSampleHits = histHits;
   const effectiveAvgBalls = (machine.avgBalls*BALLS_PRIOR_HITS + histBalls) / (BALLS_PRIOR_HITS + histHits);
   const ballsMultiplier = effectiveAvgBalls / machine.avgBalls;
-  const sessionAvgBalls = liveHitLogs.length>0 ? liveHitLogs.reduce((a,l)=>a+l.balls,0)/liveHitLogs.length : null;
+  const sessionAvgBalls = liveHitLogs.length>0 ? liveHitLogs.reduce((a,l)=>a+netBallsOf(l),0)/liveHitLogs.length : null;
 
   // ---- 持ち球を使った分を反映した「真の回転効率」 ----
   // 総使用玉数 = 当たり出玉ログの合計獲得個数(W) − 現在の差玉(N)。当たり出玉ログの件数と
@@ -322,7 +324,7 @@ function judge(machine, rate, entry, prevEntry, winTarget){
   let measuredEfficiency = null, effSource = 'investment';
   if(liveHitLogs.length>0 && liveHitLogs.length===entry.hits && entry.netBalls!=null){
     const lendYen = lendYenOf(rate);
-    const sessionWonBalls = liveHitLogs.reduce((a,l)=>a+l.balls,0);
+    const sessionWonBalls = liveHitLogs.reduce((a,l)=>a+netBallsOf(l),0);
     const usedBalls = sessionWonBalls - entry.netBalls;
     if(lendYen>0 && usedBalls>0){
       measuredEfficiency = spins/((usedBalls*lendYen)/1000);
@@ -532,6 +534,11 @@ function renderJudge(){
         </div>
         <label>勝ち目標額（任意・円）</label>
         <input type="number" id="startWinTarget" placeholder="例: 10000">
+        <button type="button" class="btn btn-ghost btn-sm" onclick="toggleStartMochidamaField()">持ち球・貯玉から開始する場合はこちら</button>
+        <div id="startMochidamaWrap" style="display:none;">
+          <label>スタート時に持っている玉数（貯玉含む・任意）</label>
+          <input type="number" id="startMochidama" placeholder="例: 1000">
+        </div>
         <button class="btn btn-primary" onclick="startSession()">この台で開始</button>
       </div>
       <div class="section-note">開始すると、以後は投資額・回転数を報告するたびに続行/撤退/様子見を判断します。</div>
@@ -623,7 +630,7 @@ function renderJudge(){
       <label>残り時間（任意・分）</label>
       <input type="number" id="inRemMin" placeholder="閉店までの残り分数">
       <button class="btn btn-primary" onclick="addLog()">この内容で判断する</button>
-      <div class="section-note">差玉は台のデータランプに表示されている純増減（貸出/回収の差）をそのまま入力すればOKです。マイナスでも構いません。データ表示が無い台では「持ち球から自動計算」に切り替えると、残り玉数と貸出単価から差玉を計算します。どちらの方式でも、セッション途中の一部景品交換や貯玉（貯玉玉での再プレイ）を使うと計算がずれるのでご注意ください。</div>
+      <div class="section-note">差玉は台のデータランプに表示されている純増減（貸出/回収の差）をそのまま入力すればOKです。マイナスでも構いません。データ表示が無い台では「持ち球から自動計算」に切り替えると、残り玉数と貸出単価から差玉を計算します。持ち球・貯玉から開始した場合は、セッション開始時に「スタート時に持っている玉数」を入力しておくと差玉に反映されます。どちらの方式でも、セッション途中で追加の貯玉投入や一部景品交換があると計算がずれるのでご注意ください。</div>
     </div>
 
     ${renderHitBallSection(s, last?last.spins:null)}
@@ -641,7 +648,7 @@ function renderHitBallSection(s, currentSpins){
   s.hitBallLogs = s.hitBallLogs || [];
   const recent = s.hitBallLogs.slice().reverse().slice(0,5).map((l,i)=>{
     const n = s.hitBallLogs.length - i;
-    return `<div class="logrow"><span class="l1">${n}回目の当たり${l.spins!=null?'（'+l.spins+'回転）':''}</span><span class="l2">${l.balls}個</span></div>`;
+    return `<div class="logrow"><span class="l1">${n}回目の当たり${l.spins!=null?'（'+l.spins+'回転）':''}</span><span class="l2">${l.balls}個${l.actualBalls!=null?'（実際は'+l.actualBalls+'個）':''}</span></div>`;
   }).join('');
   const avgText = s.hitBallLogs.length>0
     ? `このセッションの平均 ${num1(s.hitBallLogs.reduce((a,l)=>a+l.balls,0)/s.hitBallLogs.length)}個/回（${s.hitBallLogs.length}回分）`
@@ -667,6 +674,8 @@ function renderHitBallSection(s, currentSpins){
         <div><label style="margin-top:0;">この当たり時点の累計回転数（任意）</label><input type="number" id="hitSpinsInput" value="${currentSpins!=null?currentSpins:''}" placeholder="例: 312"></div>
         <div><label style="margin-top:0;">獲得出玉(個)</label><input type="number" id="hitBallInput" placeholder="例: 1500"></div>
       </div>
+      <label>実際に増えた持ち球（任意・公表出玉と異なる場合のみ）</label>
+      <input type="number" id="hitActualInput" placeholder="例: 大当たり中に消費があれば1400など">
       <button class="btn btn-primary btn-sm" onclick="recordHitBalls()">この当たりを記録</button>
       ${avgText?`<div class="section-note" style="margin-top:8px;">${avgText}</div>`:''}
       ${intervalText?`<div class="section-note">${intervalText}</div>`:''}
@@ -681,9 +690,14 @@ function recordHitBalls(){
   if(isNaN(balls) || balls<=0){ toast('獲得出玉(個)を入力してください'); return; }
   const spinsRaw = document.getElementById('hitSpinsInput').value;
   const spins = spinsRaw==='' ? null : parseFloat(spinsRaw);
+  const actualRaw = document.getElementById('hitActualInput').value;
+  const actualBalls = actualRaw==='' ? null : parseFloat(actualRaw);
   const s = state.activeSession;
   s.hitBallLogs = s.hitBallLogs || [];
-  s.hitBallLogs.push({ balls, spins: (spins!=null && !isNaN(spins)) ? spins : null });
+  s.hitBallLogs.push({
+    balls, spins: (spins!=null && !isNaN(spins)) ? spins : null,
+    actualBalls: (actualBalls!=null && !isNaN(actualBalls)) ? actualBalls : null
+  });
   persist(); render();
   toast(s.hitBallLogs.length+'回目の当たりを記録しました');
 }
@@ -747,12 +761,18 @@ function onStartMachineChange(){
   sel.innerHTML = m.rates.map(r=>`<option value="${r.id}">${esc(r.label)}（ボーダー${r.border}）</option>`).join('');
 }
 
+function toggleStartMochidamaField(){
+  const el = document.getElementById('startMochidamaWrap');
+  el.style.display = el.style.display==='none' ? 'block' : 'none';
+}
+
 function startSession(){
   const machineId = document.getElementById('startMachine').value;
   const rateId = document.getElementById('startRate').value;
   const budget = parseFloat(document.getElementById('startBudget').value);
   const closeMin = parseFloat(document.getElementById('startCloseMin').value);
   const winTarget = parseFloat(document.getElementById('startWinTarget').value);
+  const startingMochidama = parseFloat(document.getElementById('startMochidama').value);
   state.activeSession = {
     id: uid('sess'),
     date: new Date().toISOString().slice(0,10),
@@ -760,6 +780,7 @@ function startSession(){
     budgetLimit: isNaN(budget)?null:budget,
     closeMin: isNaN(closeMin)?null:closeMin,
     winTarget: isNaN(winTarget)?null:winTarget,
+    startingMochidama: isNaN(startingMochidama)?null:startingMochidama,
     logs: []
   };
   persist(); render();
@@ -784,7 +805,8 @@ function addLog(){
       const rate = findRate(machine, state.activeSession.rateId);
       const lendYen = lendYenOf(rate);
       if(lendYen > 0){
-        netBalls = Math.round(mochidama - inv/lendYen);
+        const startingMochidama = state.activeSession.startingMochidama || 0;
+        netBalls = Math.round((mochidama - startingMochidama) - inv/lendYen);
       }else{
         toast('貸出単価が未設定のため、持ち球からの差玉計算ができません');
       }
@@ -915,6 +937,7 @@ function renderSessionEditForm(s){
     <div class="row" style="align-items:center;">
       <input type="number" id="esHitSpins_${s.id}_${idx}" value="${l.spins!=null?l.spins:''}" placeholder="回転数">
       <input type="number" id="esHitBalls_${s.id}_${idx}" value="${l.balls}" placeholder="出玉">
+      <input type="number" id="esHitActual_${s.id}_${idx}" value="${l.actualBalls!=null?l.actualBalls:''}" placeholder="実際の増分">
       <button class="close-x" style="color:var(--bad);flex:none;" onclick="deleteSessionHitLog('${s.id}',${idx})">✕</button>
     </div>
   `).join('');
@@ -940,12 +963,13 @@ function renderSessionEditForm(s){
       <label>メモ</label>
       <textarea id="esMemo_${s.id}" style="width:100%;height:60px;background:var(--surface2);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px;font-family:var(--sans);font-size:13px;">${esc(s.memo||'')}</textarea>
 
-      <div class="section-note" style="margin-top:10px;">当たり出玉ログ（回転数 / 出玉）</div>
+      <div class="section-note" style="margin-top:10px;">当たり出玉ログ（回転数 / 出玉 / 実際の増分・任意）</div>
       ${hitRows || '<div class="empty" style="padding:10px 0;">記録なし</div>'}
       ${mismatchWarn}
       <div class="row" style="align-items:center;">
         <input type="number" id="esNewHitSpins_${s.id}" placeholder="回転数">
         <input type="number" id="esNewHitBalls_${s.id}" placeholder="出玉">
+        <input type="number" id="esNewHitActual_${s.id}" placeholder="実際の増分">
         <button class="btn btn-ghost btn-sm" style="flex:none;margin-top:0;" onclick="addSessionHitLog('${s.id}')">追加</button>
       </div>
 
@@ -971,8 +995,13 @@ function addSessionHitLog(sessionId){
   if(isNaN(balls) || balls<=0){ toast('獲得出玉(個)を入力してください'); return; }
   const spinsRaw = document.getElementById('esNewHitSpins_'+sessionId).value;
   const spins = spinsRaw==='' ? null : parseFloat(spinsRaw);
+  const actualRaw = document.getElementById('esNewHitActual_'+sessionId).value;
+  const actualBalls = actualRaw==='' ? null : parseFloat(actualRaw);
   s.hitBallLogs = s.hitBallLogs || [];
-  s.hitBallLogs.push({ balls, spins: (spins!=null && !isNaN(spins)) ? spins : null });
+  s.hitBallLogs.push({
+    balls, spins: (spins!=null && !isNaN(spins)) ? spins : null,
+    actualBalls: (actualBalls!=null && !isNaN(actualBalls)) ? actualBalls : null
+  });
   persist(); render();
 }
 
@@ -1003,8 +1032,13 @@ function saveSessionEdit(sessionId){
   s.hitBallLogs = (s.hitBallLogs||[]).map((l,idx)=>{
     const ballsRaw = document.getElementById('esHitBalls_'+sessionId+'_'+idx).value;
     const spinsRaw = document.getElementById('esHitSpins_'+sessionId+'_'+idx).value;
+    const actualRaw = document.getElementById('esHitActual_'+sessionId+'_'+idx).value;
     const balls = parseFloat(ballsRaw);
-    return { balls: isNaN(balls)?l.balls:balls, spins: spinsRaw===''?null:parseFloat(spinsRaw) };
+    return {
+      balls: isNaN(balls)?l.balls:balls,
+      spins: spinsRaw===''?null:parseFloat(spinsRaw),
+      actualBalls: actualRaw===''?null:parseFloat(actualRaw)
+    };
   });
   editingSessionId = null;
   persist(); render();
@@ -1485,6 +1519,7 @@ window.onStartMachineChange = onStartMachineChange;
 window.startSession = startSession;
 window.addLog = addLog;
 window.setNetBallsMode = setNetBallsMode;
+window.toggleStartMochidamaField = toggleStartMochidamaField;
 window.selectAnalysisMachine = selectAnalysisMachine;
 window.toggleEditSession = toggleEditSession;
 window.onEditSessionMachineChange = onEditSessionMachineChange;
